@@ -1,0 +1,30 @@
+{
+  "name": "opencode-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MCP server that lets other coding agents (Codex, Claude Code, Cursor, Antigravity) talk to a local OpenCode agent.",
+  "type": "module",
+  "bin": {
+    "opencode-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "install:hosts": "node scripts/install.mjs",
+    "smoke": "node scripts/mcp-smoke.mjs",
+    "smoke:control": "node scripts/mcp-smoke2.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@opencode/client": "2.3.2",
+    "effect": "4.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
