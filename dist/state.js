@@ -67,6 +67,14 @@ export function selectModel(model) {
     state.selection = { ...state.selection, model };
     save(state);
 }
+export function currentProject() {
+    return load().selection?.project;
+}
+export function selectCurrentProject(project) {
+    const state = load();
+    state.selection = { ...state.selection, project: { ...project, updatedAt: Date.now() } };
+    save(state);
+}
 export function stateLocation() {
     return statePath;
 }

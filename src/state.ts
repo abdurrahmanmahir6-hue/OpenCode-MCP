@@ -3,10 +3,11 @@ import path from "node:path"
 import os from "node:os"
 
 type Stored = { sessionId: string; updatedAt: number }
+export type CurrentProject = { directory: string; projectId?: string; name?: string; updatedAt: number }
 type StateFile = {
   version: 1
   sessions: Record<string, Stored>
-  selection?: { providerID?: string; model?: string }
+  selection?: { providerID?: string; model?: string; project?: CurrentProject }
 }
 
 function stateDir(): string {
@@ -78,6 +79,16 @@ export function selectedModel(): string | undefined {
 export function selectModel(model: string): void {
   const state = load()
   state.selection = { ...state.selection, model }
+  save(state)
+}
+
+export function currentProject(): CurrentProject | undefined {
+  return load().selection?.project
+}
+
+export function selectCurrentProject(project: Omit<CurrentProject, "updatedAt">): void {
+  const state = load()
+  state.selection = { ...state.selection, project: { ...project, updatedAt: Date.now() } }
   save(state)
 }
 

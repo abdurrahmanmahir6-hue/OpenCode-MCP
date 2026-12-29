@@ -1,9 +1,15 @@
+import fs from "node:fs";
 import path from "node:path";
 import { OpenCode } from "@opencode/client";
 import { Service } from "@opencode/client/service";
-import { forgetSession, rememberSession, rememberedSession, selectModel, selectProvider, selectedModel, selectedProvider, stateLocation, } from "./state.js";
+import { currentProject, forgetSession, rememberSession, rememberedSession, selectCurrentProject, selectModel, selectProvider, selectedModel, selectedProvider, stateLocation, } from "./state.js";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export function defaultDirectory() {
+    if (!process.env.OPENCODE_MCP_CWD) {
+        const selected = currentProject();
+        if (selected?.directory)
+            return path.resolve(selected.directory);
+    }
     return path.resolve(process.env.OPENCODE_MCP_CWD ?? process.env.CLAUDE_PROJECT_DIR ?? process.cwd());
 }
 export function defaultTimeoutMs() {
@@ -452,6 +458,151 @@ export async function listSessions(options) {
         };
     });
 }
+function samePath(a, b) {
+    const normal = (value) => {
+        let resolved = path.resolve(value);
+        try {
+            resolved = fs.realpathSync(resolved);
+        }
+        catch {
+            // path may not exist yet; compare the resolved form
+        }
+        return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    };
+    return normal(a) === normal(b);
+}
+function mapProject(project) {
+    const selected = currentProject();
+    return {
+        id: project.id,
+        name: project.name ?? path.basename(project.canonical),
+        directory: project.canonical,
+        vcs: typeof project.vcs === "string" ? project.vcs : undefined,
+        updatedAt: project.time?.active ?? project.time?.updated,
+        current: Boolean(selected && (selected.projectId === project.id || samePath(selected.directory, project.canonical))),
+    };
+}
+export async function listProjects() {
+    return withClient(async (client) => {
+        const result = await client.project.list();
+        const projects = result
+            .map(mapProject)
+            .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+        return { action: "list", current: currentProject() ?? null, projects };
+    });
+}
+/**
+ * Select or create a project. OpenCode has no project-create endpoint: a
+ * project is registered when a session is created in its directory, so
+ * creating the local folder and then a session makes the project appear
+ * in OpenCode. Selecting also picks the project's current session
+ * (remembered, explicit, or newly created).
+ */
+export async function manageProject(target) {
+    const action = target.action ?? "list";
+    if (action === "list" && !target.directory && !target.projectId && !target.sessionId)
+        return listProjects();
+    return withClient(async (client) => {
+        // Resolve the target directory.
+        let directory;
+        let knownProject;
+        const listed = async () => client.project.list();
+        if (target.projectId) {
+            knownProject = (await listed()).find((project) => project.id === target.projectId);
+            if (!knownProject)
+                throw new Error(`OpenCode project ${target.projectId} does not exist. Call opencode_project with action "list" to see projects.`);
+            directory = knownProject.canonical;
+        }
+        else if (target.directory) {
+            directory = path.resolve(target.directory);
+        }
+        else if (target.sessionId) {
+            const session = await sessionExists(client, target.sessionId);
+            if (!session)
+                throw new Error(`OpenCode session ${target.sessionId} does not exist. Call opencode_sessions to list valid sessions.`);
+            directory = session.location?.directory;
+            if (!directory)
+                throw new Error(`Could not determine the directory of session ${target.sessionId}. Pass directory explicitly.`);
+        }
+        else {
+            directory = currentProject()?.directory ?? defaultDirectory();
+        }
+        // Create the local folder for "create"; require it to exist otherwise.
+        const existedBefore = fs.existsSync(directory);
+        if (existedBefore && !fs.statSync(directory).isDirectory()) {
+            throw new Error(`Path ${directory} exists but is not a directory.`);
+        }
+        let directoryCreated = false;
+        if (!existedBefore) {
+            if (action !== "create") {
+                throw new Error(`Directory ${directory} does not exist. Use opencode_project with action "create" to create it as a new project.`);
+            }
+            fs.mkdirSync(directory, { recursive: true });
+            directoryCreated = true;
+        }
+        knownProject ??= (await listed()).find((project) => samePath(project.canonical, directory));
+        // Pick the session for this project.
+        const ensureSession = action === "create" ? true : target.createSession !== false;
+        let session;
+        let sessionCreated = false;
+        if (target.sessionId) {
+            session = (await sessionExists(client, target.sessionId)) ?? undefined;
+            if (!session)
+                throw new Error(`OpenCode session ${target.sessionId} does not exist. Call opencode_sessions to list valid sessions.`);
+            const belongsHere = (knownProject && session.projectID === knownProject.id) ||
+                (session.location?.directory && samePath(session.location.directory, directory));
+            if (!belongsHere) {
+                throw new Error(`Session ${target.sessionId} does not belong to project ${directory}. Pass a sessionId from this project, or omit sessionId to use its current session.`);
+            }
+            rememberSession(directory, session.id);
+        }
+        else if (ensureSession) {
+            const remembered = target.newSession ? undefined : rememberedSession(directory);
+            if (remembered) {
+                session = (await sessionExists(client, remembered)) ?? undefined;
+                if (!session)
+                    forgetSession(directory);
+            }
+            if (!session) {
+                session = await createSession(client, { title: target.title, agent: target.agent, model: target.model }, directory);
+                sessionCreated = true;
+                rememberSession(directory, session.id);
+            }
+        }
+        else {
+            const remembered = rememberedSession(directory);
+            if (remembered)
+                session = (await sessionExists(client, remembered)) ?? undefined;
+        }
+        // A session in the directory registers the project in OpenCode.
+        if (session) {
+            knownProject =
+                (await listed()).find((project) => project.id === session.projectID) ??
+                    (await listed()).find((project) => samePath(project.canonical, directory));
+        }
+        const name = target.name ?? path.basename(directory);
+        if (knownProject && target.name && knownProject.name !== target.name) {
+            knownProject = await client.project.update({ projectID: knownProject.id, name: target.name });
+        }
+        const projectDirectory = knownProject?.canonical ?? directory;
+        selectCurrentProject({
+            directory: projectDirectory,
+            projectId: knownProject?.id ?? session?.projectID,
+            name: knownProject?.name ?? name,
+        });
+        const projects = (await listed()).map(mapProject).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+        return {
+            action,
+            current: currentProject() ?? null,
+            projects,
+            project: knownProject ? mapProject(knownProject) : undefined,
+            directory: projectDirectory,
+            sessionId: session?.id,
+            sessionCreated,
+            directoryCreated,
+        };
+    });
+}
 /* ------------------------------------------------------------------ */
 /* control                                                             */
 /* ------------------------------------------------------------------ */
@@ -484,6 +635,7 @@ export async function info() {
                 description: agent.description,
             })),
             stateFile: stateLocation(),
+            currentProject: currentProject() ?? null,
             permissionPolicy: defaultPermissionPolicy(),
             timeoutSeconds: Math.round(defaultTimeoutMs() / 1000),
         };

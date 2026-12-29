@@ -8,6 +8,7 @@ import {
   info,
   interrupt,
   listSessions,
+  manageProject,
   models,
   providers,
   resolveSession,
@@ -151,9 +152,42 @@ function renderSessions(value: Awaited<ReturnType<typeof listSessions>>): string
   return lines.join("\n")
 }
 
+function renderProjects(value: Awaited<ReturnType<typeof manageProject>>): string {
+  const lines: string[] = []
+  if (value.action !== "list") {
+    lines.push(
+      metaLine([
+        ["action", value.action],
+        ["project", value.project ? `${value.project.name} (${value.project.id})` : undefined],
+        ["directory", value.directory],
+        ["directoryCreated", value.directoryCreated ? "yes" : "no"],
+        ["sessionId", value.sessionId],
+        ["sessionCreated", value.sessionCreated ? "yes" : "no"],
+      ]),
+      "",
+    )
+  }
+  lines.push(
+    `current project: ${value.current ? `${value.current.name ?? "(unnamed)"} — ${value.current.directory}` : "(none selected)"}`,
+    `projects: ${value.projects.length}`,
+    "",
+  )
+  const shown = value.action === "list" ? value.projects : value.projects.slice(0, 5)
+  for (const project of shown) {
+    lines.push(
+      `${project.current ? "* " : "  "}${project.id}  ${project.name}  [vcs: ${project.vcs ?? "none"}]`,
+      `  ${project.directory}`,
+    )
+  }
+  if (shown.length < value.projects.length) lines.push(`  …and ${value.projects.length - shown.length} more (call with action "list" to see all)`)
+  if (value.action === "create") lines.push("", `OpenCode project "${value.project?.name ?? value.directory}" is ready. Use opencode_ask without a directory to work in it, or opencode_project with action "select" to switch back to it later.`)
+  return lines.join("\n")
+}
+
 function renderInfo(value: Awaited<ReturnType<typeof info>>): string {
   const lines = [
     `OpenCode ${value.service.version} at ${value.service.url} (pid ${value.service.pid})`,
+    `current project: ${value.currentProject ? `${value.currentProject.name ?? "(unnamed)"} — ${value.currentProject.directory}` : "(none selected)"}`,
     `default directory: ${value.defaultDirectory}`,
     `default model: ${value.defaultModel ?? "(unset)"}`,
     `permission policy: ${value.permissionPolicy}`,
@@ -234,6 +268,7 @@ const server = new McpServer(
       "Sessions are persistent per project directory: repeated opencode_ask calls without a sessionId continue the same conversation. Pass newSession=true to start clean, or pass sessionId to target a specific session.",
       "opencode_ask blocks until OpenCode finishes and returns the final answer in one call; use opencode_send plus opencode_status when the caller would rather not block.",
       "Use opencode_provider to list/select a provider, then opencode_model to list/select a model and one of its reasoning variants. These selections are remembered locally for new sessions; explicit model arguments on a call take precedence.",
+      "Use opencode_project to list OpenCode projects, select the current project (by directory path or projectId, optionally selecting a session inside it), or create a new project at a local folder path — creating makes the folder if needed, registers it in OpenCode, selects it as current, and starts its first session. The selected project becomes the default directory for later calls that omit directory.",
       "OpenCode runs with its own agents, models, and permission rules from the user's OpenCode configuration. Runs may create, edit, and delete files in the target directory.",
     ].join(" "),
   },
@@ -554,6 +589,66 @@ server.registerTool(
     try {
       const value = await models(args.modelID, args.reasoningLevel)
       return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }] }
+    } catch (error) {
+      return toolError(error)
+    }
+  },
+)
+
+server.registerTool(
+  "opencode_project",
+  {
+    title: "List, select, or create an OpenCode project",
+    description:
+      'Manage projects in OpenCode. With action "list" (or no arguments) it lists every project OpenCode knows and shows which one is currently selected. With action "select" it makes an existing project current: pass its absolute directory path or projectId, and optionally a sessionId to make that session the current one inside the project (otherwise the remembered session is reused, or a new one is created when createSession is not false). With action "create" and directory set to an absolute local folder path, it creates that folder if needed, registers it as a project in OpenCode, selects it as the current project, and starts its first session. The selected project becomes the default directory for later opencode_ask/opencode_send/opencode_new_session calls that omit directory.',
+    inputSchema: {
+      action: z
+        .enum(["list", "select", "create"])
+        .optional()
+        .describe('What to do. "list" (default) lists projects and the current selection. "select" switches the current project/session. "create" makes a new project at directory.'),
+      directory: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('Absolute local folder path. Required for action "create" (created on disk if missing); identifies the project for action "select" when projectId is not given.'),
+      projectId: z.string().min(1).optional().describe("OpenCode project ID to select, as returned by action \"list\". Alternative to directory for \"select\"."),
+      sessionId: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Session inside the selected/created project to make current (starts with `ses_`). Must belong to that project. Omit to reuse the remembered session or start a new one."),
+      name: z.string().min(1).optional().describe("Display name for the project. Defaults to the folder name. Applies on create/select via OpenCode's project update."),
+      newSession: z.boolean().optional().describe("Start a fresh session in the project instead of reusing its remembered current session. Default false."),
+      createSession: z
+        .boolean()
+        .optional()
+        .describe('For "select": when false, only switch the current-project pointer and never create a session. Default true (a remembered session is reused if one exists). Ignored for "create", which always ensures a session so OpenCode registers the project.'),
+      title: z.string().min(1).optional().describe("Title for a newly created session in this project."),
+      agent: agentParam,
+      model: modelParam,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  async (args) => {
+    try {
+      const value = await manageProject({
+        action: args.action,
+        directory: args.directory,
+        projectId: args.projectId,
+        sessionId: args.sessionId,
+        name: args.name,
+        newSession: args.newSession,
+        createSession: args.createSession,
+        title: args.title,
+        agent: args.agent,
+        model: args.model,
+      })
+      return { content: [{ type: "text", text: renderProjects(value) }] }
     } catch (error) {
       return toolError(error)
     }

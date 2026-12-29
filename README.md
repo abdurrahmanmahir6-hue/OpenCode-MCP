@@ -20,10 +20,13 @@ The host can hand a task to OpenCode, wait for an answer, poll a long-running ta
 | `opencode_new_session` | Create a session, optionally remembering it for the directory. |
 | `opencode_interrupt` | Stop a running agent in a session. |
 | `opencode_info` | Show the service URL/version, default directory/model, and available agents. |
+| `opencode_project` | List OpenCode projects, select the current project (and a session inside it), or create a new project at a local folder path. |
 | `opencode_provider` | List configured providers or select one by provider ID. |
 | `opencode_model` | List available models and reasoning variants for the selected provider, or select a model and variant. |
 
 Sessions are persistent per directory. Calls to `opencode_ask` without a `sessionId` continue the remembered session for that directory. Set `newSession: true` to start a clean session or pass a `sessionId` to target a specific session.
+
+Use `opencode_project` with action `list` to see projects, `select` (a directory path or `projectId`, optionally a `sessionId` inside it) to make one the current project, or `create` with an absolute folder path such as `C:\Users\My Asus\Test-Project` to create that folder if needed, register it as a project in OpenCode, select it, and start its first session. The selected project becomes the default directory for later calls that omit `directory`.
 
 Use `opencode_provider` to see provider IDs and select one, then `opencode_model` to see its models and available reasoning variants and select them. These selections are saved locally and used for newly created sessions. A model passed directly to `opencode_ask` or `opencode_new_session` overrides the saved choice. Reasoning variant names depend on the selected model; use the list returned by `opencode_model`.
 
